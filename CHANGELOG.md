@@ -432,3 +432,17 @@
 - 实机确认：用户已在真实 Linux 环境验证，首次打开时背景显示正常，面板随当前屏幕缩放的效果正常。
 - 稳定基线：以上两项已验证有效，保留当前实现，后续不得无故改动。
 - 验证：本次依据用户实机反馈追加记录，仅修改本文件，未重新运行本地测试或构建。
+
+## 2026-12-08
+
+### 自动淘汰已关闭应用的图标缓存并增加空窗口标题回退
+
+- 状态：待实机确认。
+- 修改文件：`src/worker.zig`、`src/app.zig`、`src/desktop_icon.zig`、`src/x11.zig`、`src/window_scanner.zig`、`CHANGELOG.md`。
+- 现象：
+  1. 常驻 FastTab 在某个 `WM_CLASS` 对应的全部窗口关闭后仍永久保留旧图标缓存；应用更新图标（如新版 `Gemini.AppImage` 从原子图改为官方星标）后不重启 FastTab 仍显示旧缓存图标。
+  2. 未设置 `_NET_WM_NAME` 与 `WM_NAME` 的窗口（如 `CC Switch`）在卡片标题栏显示 `(unknown)`。
+- 修改内容：
+  - `src/worker.zig` 与 `src/app.zig`：当窗口移除后对应 `icon_id` 不再被任何存活窗口引用时，自动从 `icon_cache`、`pushed_icons` 与 `icon_texture_cache` 淘汰并释放纹理，重新打开应用时按更新后的窗口图标重新加载；`icon_added` 改用 `fetchPut` 防止重复键纹理泄漏。
+  - `src/desktop_icon.zig`、`src/x11.zig`、`src/window_scanner.zig`：`getWindowTitleWithPidCache` 在 `_NET_WM_NAME` / `WM_NAME` 为空或纯空白时，依次回退到 AppImage `APPDIR` 中 `.desktop` 的 `Name=`、宿主 XDG `.desktop` 的 `Name=`（跳过 `Hidden=true`），以及 `WM_CLASS`（先 `class` 后 `instance`），仍无可用信息时再返回 `(unknown)`。
+- 验证：本地运行 `zig build test` 与 `zig build -Doptimize=ReleaseSafe -Dcpu=baseline` 全部通过（含新增的图标缓存淘汰、`.desktop` `Name=` 回退与 `WM_CLASS` 回退单元测试）；GUI 显示待 Linux 实机确认。

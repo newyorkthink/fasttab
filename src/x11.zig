@@ -610,7 +610,25 @@ fn getWindowTitleProperty(
     if (len <= 0) return null;
 
     const data: [*]const u8 = @ptrCast(xcb.xcb_get_property_value(reply));
-    return allocator.dupe(u8, data[0..@intCast(len)]) catch null;
+    const slice = data[0..@intCast(len)];
+    if (std.mem.trim(u8, slice, " \t\r\n").len == 0) return null;
+    return allocator.dupe(u8, slice) catch null;
+}
+
+fn fallbackTitleFromClass(
+    allocator: std.mem.Allocator,
+    class_name: []const u8,
+    instance_name: []const u8,
+) []const u8 {
+    const trimmed_class = std.mem.trim(u8, class_name, " \t\r\n");
+    if (trimmed_class.len > 0 and !std.mem.eql(u8, trimmed_class, "(unknown)")) {
+        return allocator.dupe(u8, trimmed_class) catch "(unknown)";
+    }
+    const trimmed_instance = std.mem.trim(u8, instance_name, " \t\r\n");
+    if (trimmed_instance.len > 0 and !std.mem.eql(u8, trimmed_instance, "(unknown)")) {
+        return allocator.dupe(u8, trimmed_instance) catch "(unknown)";
+    }
+    return "(unknown)";
 }
 
 pub fn getWindowTitle(
@@ -619,6 +637,16 @@ pub fn getWindowTitle(
     window: xcb.xcb_window_t,
     atoms: Atoms,
 ) []const u8 {
+    return getWindowTitleWithPidCache(allocator, conn, window, atoms, null);
+}
+
+pub fn getWindowTitleWithPidCache(
+    allocator: std.mem.Allocator,
+    conn: *xcb.xcb_connection_t,
+    window: xcb.xcb_window_t,
+    atoms: Atoms,
+    pid_cache: ?*PidCache,
+) []const u8 {
     // Prefer UTF-8 EWMH titles. Some apps expose _NET_WM_NAME with a nonstandard
     // property type, so retry with TYPE_ANY before falling back to WM_NAME.
     if (getWindowTitleProperty(allocator, conn, window, atoms.net_wm_name, atoms.utf8_string)) |title| return title;
@@ -626,7 +654,32 @@ pub fn getWindowTitle(
     if (getWindowTitleProperty(allocator, conn, window, atoms.wm_name, atoms.utf8_string)) |title| return title;
     if (getWindowTitleProperty(allocator, conn, window, atoms.wm_name, xcb.XCB_GET_PROPERTY_TYPE_ANY)) |title| return title;
 
-    return "(unknown)";
+    const class_name = getWindowClassPart(allocator, conn, window, atoms, true);
+    defer if (!std.mem.eql(u8, class_name, "(unknown)")) allocator.free(class_name);
+
+    const instance_name = getWindowClassPart(allocator, conn, window, atoms, false);
+    defer if (!std.mem.eql(u8, instance_name, "(unknown)")) allocator.free(instance_name);
+
+    const pid = getWindowPid(conn, window, atoms, pid_cache);
+    const app_names = [_][]const u8{ class_name, instance_name };
+    if (desktop_icon.getDesktopAppName(allocator, &app_names, pid) catch null) |desktop_name| {
+        return desktop_name;
+    }
+
+    return fallbackTitleFromClass(allocator, class_name, instance_name);
+}
+
+test "fallbackTitleFromClass prefers WM_CLASS class then instance" {
+    const t1 = fallbackTitleFromClass(std.testing.allocator, "Cc-switch", "cc-switch");
+    defer if (!std.mem.eql(u8, t1, "(unknown)")) std.testing.allocator.free(t1);
+    try std.testing.expectEqualStrings("Cc-switch", t1);
+
+    const t2 = fallbackTitleFromClass(std.testing.allocator, "(unknown)", "cc-switch");
+    defer if (!std.mem.eql(u8, t2, "(unknown)")) std.testing.allocator.free(t2);
+    try std.testing.expectEqualStrings("cc-switch", t2);
+
+    const t3 = fallbackTitleFromClass(std.testing.allocator, "  ", "(unknown)");
+    try std.testing.expectEqualStrings("(unknown)", t3);
 }
 
 pub fn shouldShowWindow(

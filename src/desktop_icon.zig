@@ -54,6 +54,143 @@ pub fn getAppIcon(allocator: mem.Allocator, app_names: []const []const u8, targe
     return error.IconFileNotFound;
 }
 
+pub fn getDesktopAppName(
+    allocator: mem.Allocator,
+    app_names: []const []const u8,
+    pid: ?std.posix.pid_t,
+) !?[]const u8 {
+    if (pid) |process_id| {
+        if (try getProcessAppImageName(allocator, process_id)) |name| return name;
+    }
+
+    for (app_names) |app_name| {
+        if (app_name.len == 0 or mem.eql(u8, app_name, "(unknown)")) continue;
+        if (try findAppNameFromDesktop(allocator, app_name)) |name| return name;
+    }
+
+    return null;
+}
+
+fn getProcessAppImageName(allocator: mem.Allocator, pid: std.posix.pid_t) !?[]const u8 {
+    if (pid <= 0) return null;
+    const path = try std.fmt.allocPrint(allocator, "/proc/{d}/environ", .{pid});
+    defer allocator.free(path);
+    var file = std.Io.Dir.openFileAbsolute(runtime.io, path, .{}) catch return null;
+    defer file.close(runtime.io);
+    var buffer: [4096]u8 = undefined;
+    var reader = file.readerStreaming(runtime.io, &buffer);
+    const environment = reader.interface.allocRemaining(allocator, .limited(MAX_PROC_ENV_BYTES)) catch return null;
+    defer allocator.free(environment);
+    const appdir = appDirFromEnvironment(environment) orelse return null;
+    return loadAppDirName(allocator, appdir);
+}
+
+fn loadAppDirName(allocator: mem.Allocator, appdir: []const u8) !?[]const u8 {
+    var dir = std.Io.Dir.openDirAbsolute(runtime.io, appdir, .{}) catch return null;
+    defer dir.close(runtime.io);
+
+    for ([_][]const u8{ ".", "usr/share/applications" }) |subdir| {
+        var desktop_dir = dir.openDir(runtime.io, subdir, .{ .iterate = true }) catch continue;
+        defer desktop_dir.close(runtime.io);
+        var iter = desktop_dir.iterate();
+        while (iter.next(runtime.io) catch null) |entry| {
+            if (!mem.endsWith(u8, entry.name, ".desktop")) continue;
+            if (try scanDesktopForName(allocator, desktop_dir, entry.name, null)) |name| return name;
+        }
+    }
+    return null;
+}
+
+/// Read only the main Desktop Entry group's Name=, skipping Hidden=true entries.
+fn scanDesktopForName(allocator: mem.Allocator, dir: std.Io.Dir, filename: []const u8, wm_class: ?[]const u8) !?[]const u8 {
+    var file = dir.openFile(runtime.io, filename, .{}) catch return null;
+    defer file.close(runtime.io);
+    var name_val: ?[]const u8 = null;
+    errdefer if (name_val) |v| allocator.free(v);
+    var matches = wm_class == null;
+    var hidden = false;
+    var in_entry = false;
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(runtime.io, &buf);
+    while (reader.interface.takeDelimiter('\n') catch null) |line| {
+        const t = mem.trim(u8, line, " \r");
+        if (mem.startsWith(u8, t, "[")) {
+            in_entry = mem.eql(u8, t, "[Desktop Entry]");
+            continue;
+        }
+        if (!in_entry) continue;
+        if (mem.startsWith(u8, t, "Hidden=") and std.ascii.eqlIgnoreCase(mem.trim(u8, t[7..], " \t"), "true")) {
+            hidden = true;
+            break;
+        }
+        if (name_val == null and mem.startsWith(u8, t, "Name=") and t.len > 5) {
+            const trimmed = mem.trim(u8, t[5..], " \t");
+            if (trimmed.len > 0) name_val = try allocator.dupe(u8, trimmed);
+        }
+        if (wm_class) |name| {
+            if (mem.startsWith(u8, t, "StartupWMClass=") and std.ascii.eqlIgnoreCase(mem.trim(u8, t[15..], " \t"), name)) matches = true;
+        }
+    }
+    if (!hidden and matches) return name_val;
+    if (name_val) |v| allocator.free(v);
+    return null;
+}
+
+fn findAppNameFromDesktop(allocator: mem.Allocator, app_name: []const u8) !?[]const u8 {
+    const data_home = try xdgDataHome(allocator);
+    defer allocator.free(data_home);
+
+    var search_dirs = std.array_list.Managed([]const u8).init(allocator);
+    defer {
+        for (search_dirs.items) |dir| allocator.free(dir);
+        search_dirs.deinit();
+    }
+
+    try search_dirs.append(try fs.path.join(allocator, &.{ data_home, "applications" }));
+
+    const xdg_dirs = runtime.getenv("XDG_DATA_DIRS") orelse "/usr/local/share:/usr/share";
+    var it = mem.splitScalar(u8, xdg_dirs, ':');
+    while (it.next()) |dir| {
+        if (dir.len == 0) continue;
+        try search_dirs.append(try fs.path.join(allocator, &.{ dir, "applications" }));
+    }
+
+    for (search_dirs.items) |base| {
+        if (!fs.path.isAbsolute(base)) continue;
+        var dir = std.Io.Dir.openDirAbsolute(runtime.io, base, .{ .iterate = true }) catch continue;
+        defer dir.close(runtime.io);
+        var dir_iter = dir.iterate();
+        while (dir_iter.next(runtime.io) catch null) |entry| {
+            if (!desktopFileMatchesAppName(entry.name, app_name)) continue;
+            if (try scanDesktopForName(allocator, dir, entry.name, null)) |name| return name;
+        }
+    }
+
+    for (search_dirs.items) |base| {
+        if (!fs.path.isAbsolute(base)) continue;
+        var dir = std.Io.Dir.openDirAbsolute(runtime.io, base, .{ .iterate = true }) catch continue;
+        defer dir.close(runtime.io);
+        var dir_iter = dir.iterate();
+        while (dir_iter.next(runtime.io) catch null) |entry| {
+            if (!mem.endsWith(u8, entry.name, ".desktop")) continue;
+            if (try scanDesktopForName(allocator, dir, entry.name, app_name)) |name| return name;
+        }
+    }
+
+    for (search_dirs.items) |base| {
+        if (!fs.path.isAbsolute(base)) continue;
+        var dir = std.Io.Dir.openDirAbsolute(runtime.io, base, .{ .iterate = true }) catch continue;
+        defer dir.close(runtime.io);
+        var dir_iter = dir.iterate();
+        while (dir_iter.next(runtime.io) catch null) |entry| {
+            if (!desktopFileQualifiedMatchesAppName(entry.name, app_name)) continue;
+            if (try scanDesktopForName(allocator, dir, entry.name, null)) |name| return name;
+        }
+    }
+
+    return null;
+}
+
 fn appDirFromEnvironment(environment: []const u8) ?[]const u8 {
     var entries = mem.splitScalar(u8, environment, 0);
     while (entries.next()) |entry| {
@@ -776,4 +913,32 @@ test "rooted icon resolves directory symlinks relative links and root parent tra
         try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, icon.pixels);
     }
     try std.testing.expect((try loadRootedPng(allocator, tmp.dir, root_path, "cycle")) == null);
+}
+
+test "desktop name fallback prefers AppDir Name and skips hidden entries" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.writeFile(runtime.io, .{
+        .sub_path = "hidden.desktop",
+        .data = "[Desktop Entry]\nHidden=true\nName=Wrong Hidden\n",
+    });
+    try tmp.dir.writeFile(runtime.io, .{
+        .sub_path = "cc-switch.desktop",
+        .data = "[Desktop Entry]\nName=CC Switch\nStartupWMClass=cc-switch\n[Desktop Action New]\nName=New Window\n",
+    });
+
+    const hidden_name = try scanDesktopForName(std.testing.allocator, tmp.dir, "hidden.desktop", null);
+    try std.testing.expect(hidden_name == null);
+
+    const matched = try scanDesktopForName(std.testing.allocator, tmp.dir, "cc-switch.desktop", "Cc-switch") orelse
+        return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(matched);
+    try std.testing.expectEqualStrings("CC Switch", matched);
+
+    const appdir = try tmp.dir.realPathFileAlloc(runtime.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(appdir);
+    const loaded = try loadAppDirName(std.testing.allocator, appdir) orelse return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(loaded);
+    try std.testing.expectEqualStrings("CC Switch", loaded);
 }

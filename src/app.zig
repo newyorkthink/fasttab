@@ -396,9 +396,23 @@ pub const App = struct {
                                 rl.UnloadRenderTexture(snapshot);
                                 item.cached_snapshot = null;
                             }
+                            const removed_icon_id = item.icon_id;
                             self.allocator.free(item.title);
-                            self.allocator.free(item.icon_id);
                             _ = self.items.orderedRemove(i);
+                            var icon_in_use = false;
+                            for (self.items.items) |other| {
+                                if (std.mem.eql(u8, other.icon_id, removed_icon_id)) {
+                                    icon_in_use = true;
+                                    break;
+                                }
+                            }
+                            if (!icon_in_use) {
+                                if (self.icon_texture_cache.fetchRemove(removed_icon_id)) |entry| {
+                                    rl.UnloadTexture(entry.value);
+                                    self.allocator.free(entry.key);
+                                }
+                            }
+                            self.allocator.free(removed_icon_id);
                             break;
                         }
                     }
@@ -435,7 +449,7 @@ pub const App = struct {
                     };
                     const texture = ui.loadTextureFromThumbnail(&thumb);
 
-                    self.icon_texture_cache.put(data.icon_id, texture) catch {
+                    const prev = self.icon_texture_cache.fetchPut(data.icon_id, texture) catch {
                         rl.UnloadTexture(texture);
                         data.allocator.free(data.icon_id);
                         data.allocator.free(data.icon_data);
@@ -443,6 +457,10 @@ pub const App = struct {
                         data.icon_data = &[_]u8{};
                         continue;
                     };
+                    if (prev) |old| {
+                        rl.UnloadTexture(old.value);
+                        self.allocator.free(old.key);
+                    }
 
                     // Update all items that use this icon
                     for (self.items.items) |*item| {

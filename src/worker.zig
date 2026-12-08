@@ -183,6 +183,28 @@ const TrackedWindow = struct {
 
 /// Fetch icon using the same default fallback order as the verified AltTab setup,
 /// process it, and store it in cache. Returns cached thumbnail on success.
+fn evictUnusedIconCache(
+    allocator: std.mem.Allocator,
+    removed_icon_id: []const u8,
+    tracked_windows: *const std.AutoHashMap(x11.xcb.xcb_window_t, TrackedWindow),
+    icon_cache: *std.StringHashMap(thumbnail.Thumbnail),
+    pushed_icons: *std.StringHashMap(void),
+) void {
+    var iter = tracked_windows.valueIterator();
+    while (iter.next()) |tw| {
+        if (std.mem.eql(u8, tw.icon_id, removed_icon_id)) return;
+    }
+
+    if (icon_cache.fetchRemove(removed_icon_id)) |ic_entry| {
+        allocator.free(ic_entry.key);
+        var thumb = ic_entry.value;
+        thumb.deinit();
+    }
+    if (pushed_icons.fetchRemove(removed_icon_id)) |pi_entry| {
+        allocator.free(pi_entry.key);
+    }
+}
+
 fn fetchAndCacheIcon(
     allocator: std.mem.Allocator,
     conn: *x11.Connection,
@@ -374,6 +396,7 @@ pub fn backgroundWorker(queue: *TaskQueue, allocator: std.mem.Allocator) void {
                 queue.push(.{ .window_removed = .{ .window_id = wid } });
                 if (tracked_windows.fetchRemove(wid)) |entry| {
                     var tw = entry.value;
+                    evictUnusedIconCache(allocator, tw.icon_id, &tracked_windows, &icon_cache, &pushed_icons);
                     tw.deinit();
                 }
             }
@@ -479,4 +502,60 @@ pub fn backgroundWorker(queue: *TaskQueue, allocator: std.mem.Allocator) void {
     }
 
     log.debug("Background worker stopped", .{});
+}
+
+test "evictUnusedIconCache keeps shared icon and drops unreferenced icon" {
+    const alloc = std.testing.allocator;
+    var tracked = std.AutoHashMap(x11.xcb.xcb_window_t, TrackedWindow).init(alloc);
+    defer {
+        var it = tracked.valueIterator();
+        while (it.next()) |tw| tw.deinit();
+        tracked.deinit();
+    }
+    var icon_cache = std.StringHashMap(thumbnail.Thumbnail).init(alloc);
+    defer {
+        var it = icon_cache.iterator();
+        while (it.next()) |e| {
+            alloc.free(e.key_ptr.*);
+            var t = e.value_ptr.*;
+            t.deinit();
+        }
+        icon_cache.deinit();
+    }
+    var pushed_icons = std.StringHashMap(void).init(alloc);
+    defer {
+        var it = pushed_icons.keyIterator();
+        while (it.next()) |k| alloc.free(k.*);
+        pushed_icons.deinit();
+    }
+
+    const shared_key = "gemini\x1fgemini";
+    try icon_cache.put(try alloc.dupe(u8, shared_key), .{
+        .data = try alloc.alloc(u8, 4),
+        .width = 1,
+        .height = 1,
+        .allocator = alloc,
+    });
+    try pushed_icons.put(try alloc.dupe(u8, shared_key), {});
+
+    try tracked.put(1, .{
+        .title = try alloc.dupe(u8, "Gemini"),
+        .icon_id = try alloc.dupe(u8, shared_key),
+        .title_version = 1,
+        .next_icon_retry_ms = 0,
+        .allocator = alloc,
+    });
+
+    // Another window with the same icon_id is still alive -> keep cache
+    evictUnusedIconCache(alloc, shared_key, &tracked, &icon_cache, &pushed_icons);
+    try std.testing.expect(icon_cache.contains(shared_key));
+    try std.testing.expect(pushed_icons.contains(shared_key));
+
+    // Remove last window -> cache must be evicted so updated AppImage icons reload
+    var removed = tracked.fetchRemove(1).?.value;
+    evictUnusedIconCache(alloc, removed.icon_id, &tracked, &icon_cache, &pushed_icons);
+    removed.deinit();
+
+    try std.testing.expect(!icon_cache.contains(shared_key));
+    try std.testing.expect(!pushed_icons.contains(shared_key));
 }

@@ -93,7 +93,7 @@ pub fn scanAndProcess(allocator: std.mem.Allocator, conn: *x11.Connection, optio
             continue;
         }
 
-        const title = x11.getWindowTitle(allocator, conn.conn, window_id, conn.atoms);
+        const title = x11.getWindowTitleWithPidCache(allocator, conn.conn, window_id, conn.atoms, pidCache);
 
         try result.items.append(.{
             .window_id = window_id,
