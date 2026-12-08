@@ -455,3 +455,15 @@
 - 根因：上游 `quick-sharun` 将原先的 `libgallium -> libLLVM.so` 警告升级为硬报错；本仓库 CI 使用 Ubuntu 24.04 系统 Mesa 并开启 `DEPLOY_OPENGL=1`，触发该拦截。
 - 修改内容：在 `build_packages.sh` 的 `build_appimage()` 中补充 `export I_WANT_FAT_APPIMAGE=1`，保持与既有已验证 `DEPLOY_OPENGL=1` 产物一致的运行行为，不修改 Zig 源码、测试或 CI 流程。
 - 验证：已通过 `bash -n build_packages.sh` 与 `git apply --check`；CI 构建结果以推送后工作流为准。
+
+### 实机确认图标缓存淘汰、空窗口标题回退与 CI 打包修复
+
+- 状态：CI 通过，实机确认。
+- 修改文件：`CHANGELOG.md`。
+- 对应代码：`57fcd42d9168f18f93ab9bb6eb0bf3764e63811c`。
+- 实机确认：GitHub Actions 已完成测试、AppImage 构建与 Latest Release 发布；用户已在真实 Linux 环境通过新版 `fasttab.AppImage` 截图确认：
+  - `Gemini` 正常显示官方四芒星图标与窗口预览（不再停留在旧的 Electron 原子图缓存）；
+  - `CC Switch` 正常显示 `CC Switch` 标题与图标（不再显示 `(unknown)`）；
+  - 其余窗口的图标、实时/缓存预览与标题均显示正常。
+- 稳定基线：以上图标缓存淘汰、空窗口标题回退与 `I_WANT_FAT_APPIMAGE=1` 打包配置已验证有效，保留当前实现。
+- 验证：本次依据 CI 结果与用户实机截图追加记录，仅修改本文件，未改动任何源码或构建配置。
