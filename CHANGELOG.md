@@ -446,3 +446,12 @@
   - `src/worker.zig` 与 `src/app.zig`：当窗口移除后对应 `icon_id` 不再被任何存活窗口引用时，自动从 `icon_cache`、`pushed_icons` 与 `icon_texture_cache` 淘汰并释放纹理，重新打开应用时按更新后的窗口图标重新加载；`icon_added` 改用 `fetchPut` 防止重复键纹理泄漏。
   - `src/desktop_icon.zig`、`src/x11.zig`、`src/window_scanner.zig`：`getWindowTitleWithPidCache` 在 `_NET_WM_NAME` / `WM_NAME` 为空或纯空白时，依次回退到 AppImage `APPDIR` 中 `.desktop` 的 `Name=`、宿主 XDG `.desktop` 的 `Name=`（跳过 `Hidden=true`），以及 `WM_CLASS`（先 `class` 后 `instance`），仍无可用信息时再返回 `(unknown)`。
 - 验证：本地运行 `zig build test` 与 `zig build -Doptimize=ReleaseSafe -Dcpu=baseline` 全部通过（含新增的图标缓存淘汰、`.desktop` `Name=` 回退与 `WM_CLASS` 回退单元测试）；GUI 显示待 Linux 实机确认。
+
+### 修复 Ubuntu 24.04 CI 下 quick-sharun 的 Mesa/LLVM 打包拦截
+
+- 状态：待 CI 确认。
+- 修改文件：`build_packages.sh`、`CHANGELOG.md`。
+- 现象：GitHub Actions（run `48073123820`）在测试与 ReleaseSafe 编译通过后，`quick-sharun` 打包阶段因 `ERROR: Detected the bundled libgallium links to libLLVM.so!` 退出。
+- 根因：上游 `quick-sharun` 将原先的 `libgallium -> libLLVM.so` 警告升级为硬报错；本仓库 CI 使用 Ubuntu 24.04 系统 Mesa 并开启 `DEPLOY_OPENGL=1`，触发该拦截。
+- 修改内容：在 `build_packages.sh` 的 `build_appimage()` 中补充 `export I_WANT_FAT_APPIMAGE=1`，保持与既有已验证 `DEPLOY_OPENGL=1` 产物一致的运行行为，不修改 Zig 源码、测试或 CI 流程。
+- 验证：已通过 `bash -n build_packages.sh` 与 `git apply --check`；CI 构建结果以推送后工作流为准。

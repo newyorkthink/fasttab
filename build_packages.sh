@@ -113,6 +113,7 @@ build_appimage() {
   export OUTPATH="$OUT_DIR"
   export OUTNAME="FastTab-${VERSION}-${APPIMAGE_ARCH}.AppImage"
   export DEPLOY_OPENGL=1
+  export I_WANT_FAT_APPIMAGE=1
   export STRACE_MODE=0
   export UPINFO="gh-releases-zsync|newyorkthink|fasttab|latest|FastTab-*-${APPIMAGE_ARCH}.AppImage.zsync"
 
